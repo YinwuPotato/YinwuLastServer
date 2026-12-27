@@ -18,8 +18,8 @@ rem =====================================================================
 set "OUT_JAR=velocity-lastserver-1.1.0.jar"
 
 rem ---------- 1. proxy jar ----------
-set "PROXY_JAR="
-if exist "..\velocity\velocity-4.2.0-30.jar" set "PROXY_JAR=..\velocity\velocity-4.2.0-30.jar"
+rem Override the proxy path with the PROXY_JAR environment variable.
+if not defined PROXY_JAR if exist "..\velocity\velocity-4.2.0-30.jar" set "PROXY_JAR=..\velocity\velocity-4.2.0-30.jar"
 if not defined PROXY_JAR (
   for %%F in ("..\velocity\velocity-*.jar") do (
     if not defined PROXY_JAR set "PROXY_JAR=%%~fF"
@@ -27,7 +27,7 @@ if not defined PROXY_JAR (
 )
 if not defined PROXY_JAR (
   echo [ERR] No velocity-*.jar found under ..\velocity\
-  echo       Open this script and set PROXY_JAR manually.
+  echo       Set PROXY_JAR to a Velocity proxy jar and retry.
   pause
   exit /b 1
 )
@@ -42,7 +42,7 @@ if not defined JAVAC (
 )
 if not defined JAVAC if exist "C:\Program Files\Java\jdk-25\bin\javac.exe" set "JAVAC=C:\Program Files\Java\jdk-25\bin\javac.exe"
 if not defined JAVAC (
-  where javac.exe >nul 2>nul && set "JAVAC=javac.exe"
+  for %%F in (javac.exe) do set "JAVAC=%%~$PATH:F"
 )
 if not defined JAVAC (
   echo [ERR] javac.exe not found. Install JDK 25, or set JAVA_HOME.
