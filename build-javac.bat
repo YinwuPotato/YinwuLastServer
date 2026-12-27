@@ -15,7 +15,7 @@ rem
 rem  No Maven, no internet needed. All text is ASCII on purpose.
 rem =====================================================================
 
-set "OUT_JAR=velocity-lastserver-1.1.0.jar"
+set "OUT_JAR=velocity-lastserver-1.1.1.jar"
 
 rem ---------- 1. proxy jar ----------
 rem Override the proxy path with the PROXY_JAR environment variable.
@@ -67,7 +67,7 @@ if errorlevel 1 goto fail
 
 rem ---------- 4. package ----------
 echo [2/2] packaging ...
-"%JAR%" --create --file "%OUT_JAR%" -C out . -C src\main\resources .
+"%JAR%" --create --file "%OUT_JAR%" -C out . -C src\main\resources . -C . LICENSE
 if errorlevel 1 goto fail
 
 echo.

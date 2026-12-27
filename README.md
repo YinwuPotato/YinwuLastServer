@@ -1,19 +1,28 @@
 # YinwuLastServer · 记忆上次子服
 
-[下载最新版本](https://github.com/YinwuPotato/YinwuLastServer/releases/latest) · **1.1.0** · Velocity 4.2.0 · [LGPL-3.0](LICENSE)
+[下载最新版本](https://github.com/YinwuPotato/YinwuLastServer/releases/latest) · **1.1.1** · Velocity 4.2.0 · Java 25 · [LGPL-3.0](LICENSE)
 
-玩家重新登录时，优先送回上次成功进入的子服。目标服下线或拒绝登录时，插件尝试送玩家回默认大厅。**1.1.0 新增转服失败保护**，玩家已有落脚点时，默认只显示提示，保留原连接。
+玩家重新登录时，优先送回上次成功进入的子服。目标服下线或拒绝登录时，插件尝试送玩家回默认大厅。玩家已有落脚点且转服失败时，默认只显示提示，保留原连接。
 
 插件使用 Velocity 事件和代理提供的依赖，无需额外安装其他插件，也不解析客户端游戏数据包。
+
+## 1.1.1 更新
+
+- 登录探活改为异步等待，代理事件线程可以继续处理其他请求。默认仍等待最多 1,500 毫秒，迟到的成功响应不会覆盖已选定的大厅。
+- 定时保存与关服保存依次执行。插件先写同目录的临时文件，再替换正式记录。写入失败时保留待保存状态，正常关服最多等待 5 秒。
+
+## 兼容与冲突
+
+如有其他插件也会指定登录首站或改写转服失败事件，请明确由哪个插件负责各项路由。没有历史记录时，仍沿用 Velocity 的 `try` 和 `[forced-hosts]`。
 
 ## 安装与升级
 
 1. 确认 `velocity.toml` 的 `[servers]` 已登记大厅和各子服，默认大厅名为 `lobby`。若部署环境另有认证桥（例如 MirrorBridge），按照该环境的启动顺序先启动认证服务。
 2. 停止代理，备份已有数据目录 `plugins/yinwu-lastserver/`，将旧版 JAR 移出 `plugins/`。
-3. 将 `velocity-lastserver-1.1.0.jar` 放到代理的 `plugins/`，启动代理，检查日志中的 `[lastserver] 已启用` 和载入记录数。
+3. 将 `velocity-lastserver-1.1.1.jar` 放到代理的 `plugins/`，启动代理，检查日志中的 `[lastserver] 已启用` 和载入记录数。
 4. 首次启动自动生成 `plugins/yinwu-lastserver/config.properties`。修改后重启代理。旧配置缺少 `stay-on-failed-transfer` 时默认启用。
 
-发布文件 SHA-256 为 `69009C9DAB82797C6BC85F3BA4AE3AE4D6C3CD1BDE30D2B7BB94EE0B85FE0255`。
+发布文件 SHA-256 为 `613B4B971C32FC7101BBC441111DEEDF2DBFA167ACE9617A84FB45C3B8C7C069`。
 
 ## 路由规则
 
@@ -57,6 +66,6 @@
 
 ## 构建
 
-使用 **JDK 25**，运行 `mvn clean package`，生成 `target/velocity-lastserver-1.1.0.jar`。Velocity 4.2.0 的类文件版本为 69，旧版编译器无法读取。插件本身通过 `--release 17` 输出 Java 17 字节码，运行代理仍须满足代理的 Java 要求。
+使用 **JDK 25**，运行 `mvn clean package`，生成 `target/velocity-lastserver-1.1.1.jar`。Velocity 4.2.0 的类文件版本为 69，旧版编译器无法读取。插件本身通过 `--release 17` 输出 Java 17 字节码，运行代理仍须满足代理的 Java 要求。
 
 Windows 用户也可以将 `PROXY_JAR` 环境变量指向本地的 `velocity-4.2.0-30.jar`，运行 `build-javac.bat` 离线编译。脚本默认在相邻的 `velocity/` 目录查找代理 JAR，产物位于项目根目录。

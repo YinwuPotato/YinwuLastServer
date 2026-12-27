@@ -1,6 +1,7 @@
 package io.yinwu.lastserver;
 
 import com.google.inject.Inject;
+import com.velocitypowered.api.event.EventTask;
 import com.velocitypowered.api.event.Subscribe;
 import com.velocitypowered.api.event.player.KickedFromServerEvent;
 import com.velocitypowered.api.event.player.PlayerChooseInitialServerEvent;
@@ -19,18 +20,18 @@ import org.slf4j.Logger;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -93,21 +94,38 @@ public final class LastServerPlugin {
 
     @Subscribe
     public void onProxyShutdown(ProxyShutdownEvent event) {
-        if (flushExecutor != null) {
-            flushExecutor.shutdownNow();
+        if (flushExecutor == null) {
+            return;
         }
-        flush();
-        logger.info("[lastserver] 已停用，记录已落盘到 {}", dataFile);
+        // 与周期保存共用单线程。先前的写入完成后再取最终快照，不中断已开始的替换。
+        flushExecutor.execute(() -> {
+            while (dirty.get() && flush()) {
+                // 保存期间又有玩家换服时，继续保存最新状态。写入失败则保留旧文件。
+            }
+        });
+        flushExecutor.shutdown();
+        try {
+            if (!flushExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
+                logger.warn("[lastserver] 关服保存尚未完成，请检查 {}", dataFile);
+            } else if (dirty.get()) {
+                logger.warn("[lastserver] 仍有未保存的记录，请检查 {}", dataFile);
+            } else {
+                logger.info("[lastserver] 已停用，记录已同步到 {}", dataFile);
+            }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            logger.warn("[lastserver] 等待关服保存时被中断");
+        }
     }
 
     /** 决定玩家这次进服去哪个子服。 */
     @Subscribe
-    public void onChooseInitialServer(PlayerChooseInitialServerEvent event) {
+    public EventTask onChooseInitialServer(PlayerChooseInitialServerEvent event) {
         Player player = event.getPlayer();
         String remembered = lastServer.get(player.getUniqueId());
         if (remembered == null) {
             // 没有记录（新玩家，或 remember-default-server=false 下只在大厅待过）：完全交给 Velocity
-            return;
+            return null;
         }
 
         Optional<RegisteredServer> target = proxy.getServer(remembered);
@@ -115,18 +133,40 @@ public final class LastServerPlugin {
             logger.info("[lastserver] {} 上次所在的 '{}' 已不在 [servers] 中，改送默认大厅 '{}'",
                     player.getUsername(), remembered, defaultServer);
             applyDefault(event);
-            return;
+            return null;
         }
 
-        if (!isReachable(target.get())) {
-            logger.info("[lastserver] {} 上次所在的 '{}' 当前不可达，改送默认大厅 '{}'",
-                    player.getUsername(), remembered, defaultServer);
+        RegisteredServer destination = target.get();
+        if (pingTimeoutMillis <= 0L) {
+            restore(event, destination);
+            return null;
+        }
+        // Velocity 等待这个事件完成后才确定首站。只给本次探活的副本设置超时，
+        // 不占用事件线程，也不让迟到的成功回调覆盖已经选好的回退目标。
+        try {
+            return EventTask.resumeWhenComplete(destination.ping().copy()
+                    .orTimeout(pingTimeoutMillis, TimeUnit.MILLISECONDS)
+                    .handle((pong, error) -> {
+                        if (error == null) {
+                            restore(event, destination);
+                        } else {
+                            logger.info("[lastserver] {} 上次所在的 '{}' 当前不可达，改送默认大厅 '{}'",
+                                    player.getUsername(), remembered, defaultServer);
+                            applyDefault(event);
+                        }
+                        return null;
+                    }));
+        } catch (RuntimeException ex) {
+            logger.warn("[lastserver] 无法发起对 '{}' 的探活：{}", remembered, ex.toString());
             applyDefault(event);
-            return;
+            return null;
         }
+    }
 
-        event.setInitialServer(target.get());
-        logger.info("[lastserver] {} 送回上次所在的 '{}'", player.getUsername(), remembered);
+    private void restore(PlayerChooseInitialServerEvent event, RegisteredServer destination) {
+        event.setInitialServer(destination);
+        logger.info("[lastserver] {} 送回上次所在的 '{}'",
+                event.getPlayer().getUsername(), destination.getServerInfo().getName());
     }
 
     /** 记录玩家当前真正连上的子服。 */
@@ -212,24 +252,6 @@ public final class LastServerPlugin {
         event.setInitialServer(fallback.get());
     }
 
-    /** 预检目标子服是否可达；ping-timeout-millis <= 0 时关闭预检。 */
-    private boolean isReachable(RegisteredServer server) {
-        if (pingTimeoutMillis <= 0L) {
-            return true;
-        }
-        try {
-            server.ping().get(pingTimeoutMillis, TimeUnit.MILLISECONDS);
-            return true;
-        } catch (TimeoutException e) {
-            return false;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return false;
-        } catch (ExecutionException e) {
-            return false;
-        }
-    }
-
     private void loadConfig() {
         Path configPath = dataDirectory.resolve("config.properties");
         if (Files.notExists(configPath)) {
@@ -291,19 +313,38 @@ public final class LastServerPlugin {
         }
     }
 
-    private void flush() {
+    /** 只在保存线程调用。返回 false 时保留 dirty，待下次周期重试。 */
+    private boolean flush() {
         if (dataFile == null || !dirty.getAndSet(false)) {
-            return;
+            return false;
         }
-        Properties props = new Properties();
-        for (Map.Entry<UUID, String> entry : lastServer.entrySet()) {
-            props.setProperty(entry.getKey().toString(), entry.getValue());
-        }
-        try (OutputStream out = Files.newOutputStream(dataFile)) {
-            props.store(out, "YinwuLastServer: uuid = last server name");
-        } catch (IOException e) {
+        Path temp = null;
+        try {
+            Properties props = new Properties();
+            for (Map.Entry<UUID, String> entry : lastServer.entrySet()) {
+                props.setProperty(entry.getKey().toString(), entry.getValue());
+            }
+            temp = Files.createTempFile(dataFile.toAbsolutePath().getParent(), ".last-server-", ".tmp");
+            try (OutputStream out = Files.newOutputStream(temp)) {
+                props.store(out, "YinwuLastServer: uuid = last server name");
+            }
+            try {
+                Files.move(temp, dataFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException ex) {
+                Files.move(temp, dataFile, StandardCopyOption.REPLACE_EXISTING);
+            }
+            return true;
+        } catch (IOException | RuntimeException ex) {
             dirty.set(true);
-            logger.warn("[lastserver] 写入 {} 失败：{}", dataFile, e.toString());
+            logger.warn("[lastserver] 写入 {} 失败：{}", dataFile, ex.toString());
+            if (temp != null) {
+                try {
+                    Files.deleteIfExists(temp);
+                } catch (IOException cleanup) {
+                    logger.warn("[lastserver] 无法清理临时文件 {}：{}", temp, cleanup.toString());
+                }
+            }
+            return false;
         }
     }
 }
